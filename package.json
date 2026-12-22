@@ -1,0 +1,86 @@
+{
+  "name": "muse-chat",
+  "displayName": "Muse Chat",
+  "description": "Muse.ai chat, reviewed workspace edits and agent tasks through your browser session.",
+  "version": "0.4.1",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Chat"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "muse",
+          "title": "Muse",
+          "icon": "media/muse.svg"
+        }
+      ]
+    },
+    "views": {
+      "muse": [
+        {
+          "type": "webview",
+          "id": "muse.chat",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "muse.newChat",
+        "title": "Muse: Clear Local Panel",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "muse.stop",
+        "title": "Muse: Stop Task"
+      },
+      {
+        "command": "muse.signIn",
+        "title": "Muse: Open Browser and Sign In"
+      },
+      {
+        "command": "muse.undo",
+        "title": "Muse: Undo Last File Change"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "muse.newChat",
+          "when": "view == muse.chat",
+          "group": "navigation"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "test": "tsc -p . && node --test \"test/*.test.js\"",
+    "package": "npm run compile && vsce package --allow-missing-repository --skip-license -o muse-chat.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.100.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ASTRA-AI-SOLUTIONS/muse-vscode.git"
+  }
+}
