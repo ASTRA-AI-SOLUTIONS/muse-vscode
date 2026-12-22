@@ -27,7 +27,9 @@ test('extension reload restores task, resumes with approval and preserves undo',
   };
   const browser = require('../out/browser');
   browser.BrowserSession = class {
-    async open() {}
+    async open(visible) {
+      assert.equal(visible, false);
+    }
     async dispose() {}
   };
   const prompts = [];
@@ -91,9 +93,15 @@ test('extension reload restores task, resumes with approval and preserves undo',
   await receive({ type: 'ready' });
   await receive({ type: 'resume', limit: 0 });
   assert.match(prompts[1], /Applied create/);
-  assert.deepEqual(reviews, ['Approve', 'Resume once']);
+  assert.deepEqual(reviews, ['Approve']);
   assert.equal(JSON.parse(db.get('task')).state.complete, true);
   await receive({ type: 'undo' });
   assert.equal(fs.existsSync(path.join(dir, 'new.txt')), false);
+  prompts.length = 0;
+  await receive({ type: 'send', text: 'turbo', mode: 'turbo', limit: 1 });
+  assert.equal(fs.readFileSync(path.join(dir, 'new.txt'), 'utf8'), 'abc');
+  await receive({ type: 'resume', mode: 'turbo', limit: 1 });
+  assert.deepEqual(reviews, ['Approve']);
+  assert.equal(JSON.parse(db.get('task')).state.complete, true);
   await ext.deactivate();
 });

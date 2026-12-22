@@ -2,7 +2,7 @@
   "name": "muse-chat",
   "displayName": "Muse Chat",
   "description": "Muse.ai chat, reviewed workspace edits and agent tasks through your browser session.",
-  "version": "0.4.1",
+  "version": "0.5.2",
   "publisher": "local",
   "private": true,
   "license": "UNLICENSED",

@@ -122,18 +122,24 @@ test('browser agent creates and tests a file, then returns a summary', async (t)
         reviews.push(button);
         return true;
       },
-      turn: async (prompt) => {
+      turn: async (prompt, step, id) => {
         let reply = '';
-        await chat(p, prompt, signal, (kind, value) => {
-          if (kind === 'reply') reply = value;
-        });
+        await chat(
+          p,
+          prompt,
+          signal,
+          (kind, value) => {
+            if (kind === 'reply') reply = value;
+          },
+          id,
+        );
         return reply;
       },
     },
     signal,
   );
   assert.equal(result, 'verified');
-  assert.deepEqual(reviews, ['Approve', 'Run once', 'Share once']);
+  assert.deepEqual(reviews, ['Approve', 'Run once']);
   assert.equal(fs.readFileSync(path.join(root, 'hello.js'), 'utf8'), 'console.log("hello")');
 });
 test('sidebar defaults to Chat and holds approvals for explicit clicks', async (t) => {
@@ -155,6 +161,11 @@ test('sidebar defaults to Chat and holds approvals for explicit clicks', async (
   });
   await p.addScriptTag({ path: 'media/chat.js' });
   assert.equal(await p.locator('#mode').inputValue(), 'chat');
+  await p.selectOption('#mode', 'turbo');
+  assert.match(await p.locator('#hint').innerText(), /No prompts/);
+  await p.fill('#input', 'turbo test');
+  await p.click('#send');
+  assert.equal(await p.evaluate(() => events.pop().mode), 'turbo');
   await p.selectOption('#mode', 'agent');
   assert.equal(await p.locator('#limit').inputValue(), '0');
   await p.selectOption('#limit', 'custom');
@@ -170,7 +181,7 @@ test('sidebar defaults to Chat and holds approvals for explicit clicks', async (
   await p.evaluate(() => {
     window.postMessage({ type: 'busy', busy: true }, '*');
     window.postMessage(
-      { type: 'review', label: 'test', id: 'one', body: '<b>debug</b>', button: 'Share once' },
+      { type: 'review', label: 'test', id: 'one', body: '<b>debug</b>', button: 'Approve' },
       '*',
     );
   });
@@ -198,6 +209,186 @@ test('sidebar defaults to Chat and holds approvals for explicit clicks', async (
   assert.equal(await p.locator('#review pre').innerText(), '<b>debug</b>');
   assert.equal(await p.locator('#mode').isDisabled(), true);
   assert.equal(await p.evaluate(() => events.length), 2);
-  await p.getByText('Share once', { exact: true }).click();
+  await p.getByText('Approve', { exact: true }).click();
   assert.deepEqual(await p.evaluate(() => events.at(-1)), { type: 'approve', id: 'one' });
+});
+test('waits for a delayed Muse composer and sends once', async (t) => {
+  const p = await fixture(t, '<section></section>');
+  await p.evaluate(() =>
+    setTimeout(
+      () =>
+        (document.querySelector('section').innerHTML =
+          '<textarea aria-label="Message"></textarea>'),
+      650,
+    ),
+  );
+  await chat(p, 'delayed', new AbortController().signal, () => {});
+  assert.equal(await p.locator('[data-message-author-role=user]').count(), 1);
+});
+test('can stop while the composer is loading', async (t) => {
+  const p = await fixture(t, '<section></section>');
+  await assert.rejects(
+    chat(p, 'test', AbortSignal.timeout(375), () => {}),
+    { name: 'AbortError' },
+  );
+  assert.equal(await p.locator('[data-message-author-role=user]').count(), 0);
+});
+test('background profile runs in real headless Chrome and reopens after disposal', async (t) => {
+  const fs = require('node:fs'),
+    path = require('node:path'),
+    os = require('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muse-bg-'));
+  const { BrowserSession } = require('../out/browser');
+  const session = new BrowserSession(dir);
+  const launch = chromium.launchPersistentContext.bind(chromium);
+  const flags = [];
+  t.mock.method(chromium, 'launchPersistentContext', async (dir, opts) => {
+    flags.push(opts.headless);
+    const ctx = await launch(dir, opts);
+    await ctx.route('**/*', (r) =>
+      r.fulfill({ contentType: 'text/html', body: '<textarea aria-label="Message"></textarea>' }),
+    );
+    return ctx;
+  });
+  t.after(async () => {
+    await session.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const first = await session.open();
+  assert.equal(first.url(), 'https://muse.ai/');
+  assert.equal(await session.open(false), first);
+  await session.dispose();
+  assert.ok(first.isClosed());
+  const second = await session.open(false);
+  assert.equal(second.url(), 'https://muse.ai/');
+  assert.deepEqual(flags, [true, true]);
+});
+test('works with aria-placeholder Ask Muse and ignores a hidden duplicate editor', async (t) => {
+  const p = await fixture(
+    t,
+    '<textarea aria-placeholder="Ask Muse"></textarea><div contenteditable="true" aria-label="Message" aria-hidden="true">untouched</div>',
+  );
+  await chat(p, 'unique', new AbortController().signal, () => {});
+  assert.equal(await p.locator('[data-message-author-role=user]').innerText(), 'unique');
+  assert.equal(await p.locator('[aria-hidden=true]').innerText(), 'untouched');
+});
+test('waits through editor replacement on startup without sending twice', async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    setTimeout(() => document.querySelector('textarea').remove(), 120);
+    setTimeout(
+      () =>
+        document.body.insertAdjacentHTML('beforeend', '<textarea aria-label="Message"></textarea>'),
+      400,
+    );
+  });
+  await chat(p, 'remount', new AbortController().signal, () => {});
+  assert.equal(
+    await p
+      .locator('[data-message-author-role=user]')
+      .allInnerTexts()
+      .then((a) => a.join()),
+    'remount',
+  );
+});
+test('ignores duplicate Message covered by aria-hidden', async (t) => {
+  const p = await fixture(
+    t,
+    '<textarea aria-label="Message"></textarea><div aria-hidden="true"><textarea aria-label="Message"></textarea></div>',
+  );
+  await chat(p, 'test', new AbortController().signal, () => {});
+  assert.equal(await p.locator('[data-message-author-role=user]').innerText(), 'test');
+});
+test('allows a pause between JSON chunks', async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    window.send = () => {
+      const main = document.querySelector('main');
+      main.innerHTML =
+        '<div data-message-author-role="user">test</div><div data-message-author-role="assistant"></div>';
+      main.lastElementChild.innerText = '{"id":"1",';
+      setTimeout(() => (main.lastElementChild.innerText += '"action":"done"}'), 3500);
+    };
+  });
+  let reply;
+  await chat(p, 'test', new AbortController().signal, (kind, value) => {
+    if (kind === 'reply') reply = value;
+  });
+  assert.equal(JSON.parse(reply).action, 'done');
+});
+test('matches a tool reply when Muse collapses the prompt and adds button labels', async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    window.send = () => {
+      const main = document.querySelector('main');
+      main.innerHTML =
+        '<div data-message-author-role="user">IDE request 1234567890abcdef more…</div><div data-message-author-role="assistant"><pre></pre><button>Copy</button></div>';
+      main.querySelector('pre').innerText = JSON.stringify({
+        id: '1234567890abcdef',
+        action: 'list',
+        path: '.',
+      });
+    };
+  });
+  let reply;
+  await chat(
+    p,
+    'IDE request 1234567890abcdef\n' + 'long prompt '.repeat(400),
+    AbortSignal.timeout(7000),
+    (kind, value) => {
+      if (kind === 'reply') reply = value;
+    },
+    '1234567890abcdef',
+  );
+  assert.equal(JSON.parse(reply).action, 'list');
+});
+test('matches the current turn when Muse removes the user bubble', async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    window.send = () => {
+      const main = document.querySelector('main');
+      main.innerHTML = '<div data-message-author-role="assistant"></div>';
+      main.lastElementChild.innerText = JSON.stringify({
+        id: '1234567890abcdef',
+        action: 'done',
+        summary: 'ok',
+      });
+    };
+  });
+  let reply;
+  await chat(
+    p,
+    'IDE request 1234567890abcdef\ntask',
+    AbortSignal.timeout(7000),
+    (kind, value) => {
+      if (kind === 'reply') reply = value;
+    },
+    '1234567890abcdef',
+  );
+  assert.equal(JSON.parse(reply).summary, 'ok');
+});
+test('stable complete action resolves even if Stop lingers', async (t) => {
+  const p = await fixture(t);
+  await p.evaluate(() => {
+    window.send = () => {
+      document.querySelector('main').innerHTML =
+        '<button>Stop</button><div data-message-author-role="assistant"></div>';
+      document.querySelector('main').lastElementChild.innerText = JSON.stringify({
+        id: '1234567890abcdef',
+        action: 'done',
+        summary: 'ok',
+      });
+    };
+  });
+  let reply;
+  await chat(
+    p,
+    'IDE request 1234567890abcdef\ntask',
+    AbortSignal.timeout(8500),
+    (kind, value) => {
+      if (kind === 'reply') reply = value;
+    },
+    '1234567890abcdef',
+  );
+  assert.equal(JSON.parse(reply).summary, 'ok');
 });

@@ -61,7 +61,6 @@ test('requires approval, stops after denial and never sends declined data', asyn
   for (const request of [
     { action: 'create', path: 'file', content: 'test' },
     { action: 'run', args: [process.execPath, '-e', 'require("fs").writeFileSync("file","oops")'] },
-    { action: 'list', path: '.' },
   ]) {
     const h = host([request, done], async () => false);
     await assert.rejects(agent(ws, 'agent', 'x', h, new AbortController().signal), /Declined/);
@@ -189,4 +188,73 @@ test('cycles and persistent errors pause before another action', async (t) => {
     await agent(ws, 'edit', 'loop', errors, new AbortController().signal),
     /four consecutive/,
   );
+});
+test('agent requests a corrected response before acting on malformed steps', async (t) => {
+  const ws = project(t);
+  const h = host([
+    { id: 'stale', action: 'create', path: 'bad', content: 'stale' },
+    { action: 'write_file', path: 'bad', content: 'unknown' },
+    { action: 'create', path: 'ok', content: 'fixed' },
+    done,
+  ]);
+  assert.equal(await agent(ws, 'agent', 'test', h, new AbortController().signal), 'Finished');
+  assert.equal(ws.snapshot('bad'), null);
+  assert.equal(ws.snapshot('ok'), 'fixed');
+  assert.match(h.turns[1], /outdated request ID/);
+  assert.match(h.turns[2], /Unknown action/);
+});
+test('invalid replies stay bounded and cannot run commands in Edit', async (t) => {
+  const h = host(Array(4).fill({ action: 'run', args: ['echo', 'bad'] }), async () => {
+    throw Error('unexpected approval');
+  });
+  await assert.rejects(
+    agent(project(t), 'edit', 'test', h, new AbortController().signal),
+    /Commands require Agent/,
+  );
+  assert.equal(h.turns.length, 3);
+});
+test('Turbo automatically creates, reads, edits, runs, moves and deletes', async (t) => {
+  const ws = project(t);
+  let prompts = 0;
+  const h = host(
+    [
+      { action: 'create', path: 'a.js', content: 'console.log(1)' },
+      { action: 'read', path: 'a.js' },
+      { action: 'replace', path: 'a.js', find: '1', content: '2' },
+      { action: 'run', args: [process.execPath, 'a.js'] },
+      { action: 'move', path: 'a.js', to: 'b.js' },
+      { action: 'delete', path: 'b.js' },
+      done,
+    ],
+    async () => {
+      prompts++;
+      return false;
+    },
+  );
+  h.turbo = true;
+  assert.equal(await agent(ws, 'agent', 'x', h, new AbortController().signal), 'Finished');
+  assert.equal(prompts, 0);
+  assert.equal(h.changes.length, 5);
+  assert.match(h.turns[4], /Exit 0\\n2/);
+  assert.equal(ws.snapshot('b.js'), null);
+});
+test('Edit and Agent send results without review and mask common tokens', async (t) => {
+  for (const mode of ['edit', 'agent']) {
+    const ws = project(t);
+    fs.writeFileSync(path.join(ws.root, 'a.txt'), 'hello\napi_key=keepprivate');
+    const h = host(
+      [{ action: 'list', path: '.' }, { action: 'read', path: 'a.txt' }, done],
+      async () => false,
+    );
+    await agent(ws, mode, 'test', h, new AbortController().signal);
+    assert.match(h.turns[2], /hello/);
+    assert.doesNotMatch(h.turns[2], /keepprivate/);
+  }
+});
+test('plain text after an action cannot silently finish an unfinished task', async (t) => {
+  const h = host([{ action: 'list', path: '.' }, null, done]);
+  const turn = h.turn;
+  h.turn = (p, i) => (i === 2 ? 'Working on it' : turn(p, i));
+  const answer = await agent(project(t), 'agent', 'test', h, new AbortController().signal);
+  assert.equal(answer, 'Finished');
 });

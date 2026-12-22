@@ -200,3 +200,7 @@ summary {
 [hidden] {
   display: none !important;
 }
+#hint.turbo {
+  color: var(--vscode-editorWarning-foreground);
+  font-weight: 500;
+}

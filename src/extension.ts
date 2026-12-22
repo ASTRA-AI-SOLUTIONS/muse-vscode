@@ -1,4 +1,4 @@
-import { Progress, start, recap } from './progress';
+import { Progress, start } from './progress';
 import * as vscode from 'vscode';
 import { randomBytes } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
@@ -67,8 +67,7 @@ class MuseChat implements vscode.WebviewViewProvider {
     const nonce = randomBytes(16).toString('hex');
     const uri = (name: string) => view.webview.asWebviewUri(vscode.Uri.joinPath(media, name));
     view.webview.onDidReceiveMessage(async (m) => {
-      if (m?.type === 'ready')
-        this.post('status', 'Sign in once in the Muse window. Only submitted text is shared.');
+      if (m?.type === 'ready') this.post('status', 'Background mode · Sign in once if prompted.');
       if (m?.type === 'ready') this.display();
       if (m?.type === 'pause' && this.run) {
         this.pauseRequested = true;
@@ -77,7 +76,8 @@ class MuseChat implements vscode.WebviewViewProvider {
       if (m?.type === 'forget') await this.forget();
       if (m?.type === 'resume') {
         const state = this.saved;
-        if (state && !state.complete) await this.send(state.task, state.mode, m.limit, state);
+        if (state && !state.complete)
+          await this.send(state.task, m.mode === 'turbo' ? 'turbo' : state.mode, m.limit, state);
       }
       if (m?.type === 'open') await this.open();
       if (m?.type === 'stop') this.stop();
@@ -100,8 +100,8 @@ class MuseChat implements vscode.WebviewViewProvider {
     view.webview.html = `<!doctype html><html lang="en"><head><meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${view.webview.cspSource}; script-src 'nonce-${nonce}'">
 <link rel="stylesheet" href="${uri('chat.css')}"></head><body>
-<header><div><strong>Muse.ai</strong><button id="open">Open browser</button></div><div id="state" role="status"></div></header>
-<div id="tools"><select aria-label="Mode" id="mode"><option value="chat">Chat</option><option value="edit">Edit</option><option value="agent">Agent</option></select><button id="undo">Undo last edit</button></div>
+<header><div><strong>Muse.ai <small>v${this.context.extension?.packageJSON.version}</small></strong><button id="open">Sign in / inspect</button></div><div id="state" role="status"></div></header>
+<div id="tools"><select aria-label="Mode" id="mode"><option value="chat">Chat</option><option value="edit">Edit</option><option value="agent">Agent</option><option value="turbo">⚡ Turbo</option></select><button id="undo">Undo last edit</button></div>
 <div id="budget" hidden><select id="limit" aria-label="Step budget"><option value="0">Unlimited steps</option><option value="20">Quick · 20</option><option value="100">Standard · 100</option><option value="500">Extended · 500</option><option value="custom">Custom</option></select><input id="count" type="number" min="1" value="50" aria-label="Custom steps" hidden></div>
 <div id="task" hidden><details open><summary id="stats"></summary><div id="goal"></div><div id="checklist"></div></details><button id="resume">Resume</button><button id="forget">Forget task &amp; undo</button></div>
 <div id="hint"></div><div id="log" role="log"></div><section id="review" hidden></section>
@@ -127,9 +127,13 @@ class MuseChat implements vscode.WebviewViewProvider {
     );
   }
   async open() {
+    if (this.run) return;
     try {
-      await this.session.open();
-      this.post('status', 'Use the chat in the Muse window. Sign in there if prompted.');
+      await this.session.open(true);
+      this.post(
+        'status',
+        'Sign in, then send from the sidebar. The next run closes this dedicated window.',
+      );
     } catch (e) {
       vscode.window.showErrorMessage('Muse browser: ' + String(e).split('\n')[0]);
     }
@@ -229,32 +233,52 @@ class MuseChat implements vscode.WebviewViewProvider {
       this.undoing = false;
     }
   }
-  async send(text: string, mode: Mode | 'chat' = 'chat', limit = 0, resume?: Progress) {
+  async send(
+    text: string,
+    selected: Mode | 'chat' | 'turbo' = 'chat',
+    limit = 0,
+    resume?: Progress,
+  ) {
+    const turbo = selected === 'turbo';
+    const mode = selected === 'turbo' ? 'agent' : selected;
     if (this.run || this.undoing || !text.trim()) return;
+    if (
+      !resume &&
+      mode !== 'chat' &&
+      this.saved &&
+      !this.saved.complete &&
+      this.saved.mode === mode &&
+      this.saved.task === text &&
+      this.saved.steps === 0
+    )
+      resume = this.saved;
     const controller = new AbortController();
     this.run = controller;
     this.pauseRequested = false;
     this.view?.webview.postMessage({ type: 'busy', busy: true, mode });
-    this.post('status', 'Connecting to Muse.ai…');
+    this.post('status', 'Connecting in the background…');
+    let launched = false;
     try {
       if (mode !== 'chat') {
         this.folder();
         if (!Number.isSafeInteger(limit) || limit < 0) throw Error('Invalid step budget');
-        if (resume) {
-          if (
-            !(await this.review(
-              'Send saved progress to the open Muse conversation?',
-              recap(resume),
-              'Resume once',
-            ))
-          )
-            return;
-        } else if (this.saved && !this.saved.complete) {
+        if (!turbo && !resume && this.saved && !this.saved.complete) {
           if (!(await this.review('Replace unfinished task?', this.saved.task, 'Replace'))) return;
         }
       }
       controller.signal.throwIfAborted();
-      const page = await this.session.open(false);
+      launched = true;
+      const page = await this.session.open(false).catch((e) => {
+        if (
+          /SingletonLock|ProcessSingleton|profile.*in use|user data directory is already in use/i.test(
+            String(e),
+          )
+        )
+          throw Error(
+            'Another IDE window is using Muse. Close its dedicated sign-in window or reload that IDE window, then retry.',
+          );
+        throw e;
+      });
       controller.signal.throwIfAborted();
       if (mode === 'chat') {
         await chat(page, text, controller.signal, (kind, value) => {
@@ -268,7 +292,7 @@ class MuseChat implements vscode.WebviewViewProvider {
         const check = () => {
           if (this.folder() !== folder) throw Error('Workspace changed. Task stopped.');
         };
-        const state = resume ? { ...resume, limit } : start(text, mode, limit);
+        const state = resume ? { ...resume, mode, limit } : start(text, mode, limit);
         const save = async (state: Progress) => {
           check();
           await this.context.workspaceState.update('task', {
@@ -284,6 +308,7 @@ class MuseChat implements vscode.WebviewViewProvider {
           text,
           {
             check,
+            turbo,
             save,
             paused: () => this.pauseRequested,
             note: (message) => this.post('note', message),
@@ -311,13 +336,49 @@ class MuseChat implements vscode.WebviewViewProvider {
                 .slice(0, 100)
                 .join('\n') || 'No diagnostics reported.',
             review: (...args) => this.review(...args),
-            turn: async (prompt, step) => {
+            turn: async (prompt, step, id) => {
               this.post('status', 'Muse · step ' + step + ' / ' + (limit || '∞'));
               let answer = '';
-              await chat(page, prompt, controller.signal, (kind, value) => {
-                if (kind === 'user' && step === 1) this.post('user', text);
-                if (kind === 'reply') answer = value;
-              });
+              let status = 'Connecting';
+              const since = Date.now();
+              const update = () =>
+                this.post(
+                  'status',
+                  'Step ' +
+                    step +
+                    ' · ' +
+                    status +
+                    ' · ' +
+                    Math.floor((Date.now() - since) / 1000) +
+                    's',
+                );
+              const timer = setInterval(update, 1000);
+              try {
+                await chat(
+                  page,
+                  prompt,
+                  controller.signal,
+                  (kind, value) => {
+                    if (kind === 'user' && step === 1) {
+                      this.post('user', text);
+                      this.post(
+                        'note',
+                        (turbo ? 'Turbo' : mode === 'agent' ? 'Agent' : 'Edit') +
+                          ' · Waiting for first workspace action',
+                      );
+                    }
+                    if (kind === 'user') status = 'Waiting for Muse';
+                    if (kind === 'reply') {
+                      answer = value;
+                      status = 'Receiving reply';
+                    }
+                    update();
+                  },
+                  id,
+                );
+              } finally {
+                clearInterval(timer);
+              }
               return answer;
             },
           },
@@ -328,16 +389,17 @@ class MuseChat implements vscode.WebviewViewProvider {
       }
     } catch (e) {
       if (controller.signal.aborted)
-        this.post('note', 'Stopped waiting. Muse may still be running in Chrome.');
+        this.post('note', 'Stopped waiting. Muse may still be replying online.');
       else
         this.post(
           'error',
           e instanceof Error ? e.message.split('\n')[0] : 'Check the Muse window.',
         );
     } finally {
+      if (launched) await this.session.dispose().catch(() => {});
       this.run = undefined;
       this.display();
-      this.post('status', 'Muse.ai · Browser session');
+      this.post('status', 'Muse.ai · Background mode');
       this.view?.webview.postMessage({ type: 'busy', busy: false });
     }
   }

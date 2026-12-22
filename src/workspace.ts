@@ -158,6 +158,7 @@ export function runCommand(cwd: string, args: string[], signal: AbortSignal, tim
   return new Promise<string>((resolve, reject) => {
     const group = process.platform !== 'win32';
     const child = spawn(args[0], args.slice(1), {
+      windowsHide: true,
       cwd,
       env,
       detached: group,

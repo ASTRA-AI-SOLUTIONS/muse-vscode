@@ -6,12 +6,17 @@
   const post = (type, text) => vscode.postMessage({ type, text });
   const mode = get('mode'),
     panel = get('review');
+  let savedMode = 'agent';
   const describe = () => {
     get('budget').hidden = mode.value === 'chat' && get('task').hidden;
+    get('resume').textContent = 'Resume ' + (mode.value === 'turbo' ? 'Turbo' : savedMode);
+    get('hint').classList.toggle('turbo', mode.value === 'turbo');
     get('hint').textContent = {
       chat: 'Chat only · No workspace tools',
-      edit: 'Review files and changes before sharing or applying.',
-      agent: 'Edit tools plus approved commands. Pause takes effect after the current step.',
+      edit: 'Review edits. File contents and results go to Muse automatically.',
+      agent: 'Review edits and commands. Results go to Muse automatically.',
+      turbo:
+        'No prompts. Edits and unsandboxed commands run automatically. Files and output go to Muse. Use only in trusted projects.',
     }[mode.value];
   };
   const limit = get('limit'),
@@ -30,7 +35,7 @@
     }
     vscode.postMessage(
       type === 'resume'
-        ? { type, limit: n }
+        ? { type, mode: mode.value, limit: n }
         : { type, text: input.value, mode: mode.value, limit: n },
     );
   }
@@ -114,7 +119,8 @@
         }
         restored = true;
         get('resume').hidden = s.complete;
-        get('resume').textContent = 'Resume ' + s.mode;
+        savedMode = s.mode;
+        describe();
         get('stats').textContent =
           (s.complete ? 'Finished' : 'Task') +
           ' · ' +
